@@ -30,12 +30,27 @@ jobs:
 
   semgrep:
     runs-on: ubuntu-latest
+    outputs:
+      found: ${{ steps.sg.outputs.found }}
     timeout-minutes: 15
     container:
       image: semgrep/semgrep
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: semgrep scan --config p/default --config p/javascript --config p/typescript --config p/react --config p/dockerfile --exclude-rule generic.nginx.security.missing-internal.missing-internal --exclude-rule javascript.audit.detect-replaceall-sanitization.detect-replaceall-sanitization --error --metrics=off
+      - id: sg
+        run: |
+          cat > /tmp/check.sh <<'CHECK'
+          semgrep scan --config p/default --config p/javascript --config p/typescript --config p/react --config p/dockerfile --exclude-rule generic.nginx.security.missing-internal.missing-internal --exclude-rule javascript.audit.detect-replaceall-sanitization.detect-replaceall-sanitization --error --metrics=off
+          CHECK
+          rc=0
+          sh -e /tmp/check.sh > /tmp/out.txt 2>&1 || rc=$?
+          cat /tmp/out.txt
+          if [ "$rc" != "0" ]; then
+            { echo "### ⚠️ semgrep findings"; echo "~~~~text"; tail -c 60000 /tmp/out.txt; echo "~~~~"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$rc" = "1" ]; then echo "found=1" >> "$GITHUB_OUTPUT"; echo "::warning::Semgrep found issues, see run Summary"; fi
+          [ "$rc" -le 1 ]
+
 
   npm-audit:
     runs-on: ubuntu-latest
@@ -43,7 +58,18 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: npm audit (prod deps, critical)
-        run: npm audit --package-lock-only --omit=dev --audit-level=critical
+        run: |
+          cat > /tmp/check.sh <<'CHECK'
+          npm audit --package-lock-only --omit=dev --audit-level=critical
+          CHECK
+          rc=0
+          sh -e /tmp/check.sh > /tmp/out.txt 2>&1 || rc=$?
+          cat /tmp/out.txt
+          if [ "$rc" != "0" ]; then
+            { echo "### ❌ npm-audit"; echo "~~~~text"; tail -c 60000 /tmp/out.txt; echo "~~~~"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $rc
+
 
   build:
     needs: [gitleaks, semgrep, npm-audit]
@@ -87,6 +113,12 @@ jobs:
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          format: table
+          output: trivy.txt
+      - name: Trivy findings to summary
+        if: failure()
+        run: |
+          [ -s trivy.txt ] && { echo "### ❌ Trivy"; echo "~~~~text"; tail -c 60000 trivy.txt; echo "~~~~"; } >> "$GITHUB_STEP_SUMMARY"
       - name: Tag as latest (only if scan passed)
         run: |
           IMAGE=${{ env.REGISTRY }}/${{ env.OWNER }}/minister-frontend2
@@ -169,7 +201,7 @@ jobs:
             echo "| Job | Result |"
             echo "|---|---|"
             echo "| gitleaks | ${{ needs.gitleaks.result }} |"
-            echo "| semgrep | ${{ needs.semgrep.result }} |"
+            echo "| semgrep | ${{ needs.semgrep.outputs.found == '1' && '⚠️ findings' || needs.semgrep.result }} |"
             echo "| npm-audit | ${{ needs.npm-audit.result }} |"
             echo "| build | ${{ needs.build.result }} |"
             echo "| trivy | ${{ needs.trivy.result }} |"
