@@ -72,7 +72,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Trivy image scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: scan-target:${{ github.sha }}
           severity: CRITICAL,HIGH
@@ -154,17 +154,46 @@ jobs:
 
   report:
     needs: [gitleaks, semgrep, npm-audit, build, deploy]
-    if: always()
+    if: always() && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - run: |
+      - name: Build report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          icon() {
+            case "$1" in
+              success)   echo "✅ success" ;;
+              failure)   echo "❌ failure" ;;
+              cancelled) echo "🚫 cancelled" ;;
+              skipped)   echo "⏭️ skipped" ;;
+              *)         echo "$1" ;;
+            esac
+          }
           {
-            echo "## Deploy Report"
-            echo "| Job | Result |"
+            echo "## 🔐 Security & Deploy Report"
+            echo
+            echo "**Commit:** \`${GITHUB_SHA::7}\` by **${GITHUB_ACTOR}** on \`${GITHUB_REF_NAME}\`"
+            echo
+            echo "| Check | Result |"
             echo "|---|---|"
-            echo "| Gitleaks | ${{ needs.gitleaks.result }} |"
-            echo "| Semgrep | ${{ needs.semgrep.result }} |"
-            echo "| npm audit | ${{ needs.npm-audit.result }} |"
-            echo "| Build, Trivy & Push | ${{ needs.build.result }} |"
-            echo "| Deploy | ${{ needs.deploy.result }} |"
-          } >> $GITHUB_STEP_SUMMARY
+            echo "| Gitleaks (secrets) | $(icon '${{ needs.gitleaks.result }}') |"
+            echo "| Semgrep (SAST) | $(icon '${{ needs.semgrep.result }}') |"
+            echo "| npm audit (dependencies) | $(icon '${{ needs.npm-audit.result }}') |"
+            echo "| Build & Push | $(icon '${{ needs.build.result }}') |"
+            echo "| Deploy | $(icon '${{ needs.deploy.result }}') |"
+            echo
+            echo "### 🤖 Dependabot"
+            prs=$(gh pr list -R "$GITHUB_REPOSITORY" --state open --search "author:app/dependabot" --json number,title,url 2>/dev/null || echo "")
+            if [ -z "$prs" ]; then
+              echo "_Could not read Dependabot PRs._"
+            elif [ "$(echo "$prs" | jq length)" = "0" ]; then
+              echo "No open Dependabot PRs ✅"
+            else
+              echo "**$(echo "$prs" | jq length)** open PR(s) waiting for review:"
+              echo
+              echo "| PR | Title |"
+              echo "|---|---|"
+              echo "$prs" | jq -r '.[] | "| [#\(.number)](\(.url)) | \(.title) |"'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
